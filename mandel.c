@@ -9,7 +9,10 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <string.h>
 #include "jpegrw.h"
+#include "linspace.h"
+#include <sys/wait.h>
 
 // local routines
 static int iteration_to_color( int i, int max );
@@ -25,7 +28,7 @@ int main( int argc, char *argv[] )
 
 	// These are the default configuration values used
 	// if no command line arguments are given.
-	const char *outfile = "mandel.jpg";
+	const char *outfile = "mandel";
 	double xcenter = 0;
 	double ycenter = 0;
 	double xscale = 4;
@@ -33,11 +36,15 @@ int main( int argc, char *argv[] )
 	int    image_width = 1000;
 	int    image_height = 1000;
 	int    max = 1000;
+	int forks = 0;
+	int num_images = 1;
+
+	int active_proc = 0;
 
 	// For each command line argument given,
 	// override the appropriate configuration value.
 
-	while((c = getopt(argc,argv,"x:y:s:W:H:m:o:h"))!=-1) {
+	while((c = getopt(argc,argv,"x:y:s:W:H:m:o:h:f:n:"))!=-1) {
 		switch(c) 
 		{
 			case 'x':
@@ -65,11 +72,33 @@ int main( int argc, char *argv[] )
 				show_help();
 				exit(1);
 				break;
+			case 'f':
+				forks = atoi(optarg);
+				if(forks < 1 || forks > 20)
+				{
+					printf("Invalid number of forks.\n");
+					forks = 1;
+				}
+				break;
+			case 'n':
+				num_images = atoi(optarg);
+				if(num_images < 1)
+				{
+					printf("Invalid number of images.\n");
+					num_images = 1;
+				}
+				break;
 		}
 	}
 
 	// Calculate y scale based on x scale (settable) and image sizes in X and Y (settable)
 	yscale = xscale / image_width * image_height;
+
+	//Create 4 arrays for zoom-in (50 vals each)
+	double *x_center_space = linspace(xcenter, -1.159020172059536, num_images);
+	double *y_center_space = linspace(ycenter, 0.2851731553673744, num_images);
+	double *x_scale_space = linspace(xscale, 0.25, num_images);
+	double *y_scale_space = linspace(yscale, 0.25, num_images);
 
 	// Display the configuration of the image.
 	printf("mandel: x=%lf y=%lf xscale=%lf yscale=%1f max=%d outfile=%s\n",xcenter,ycenter,xscale,yscale,max,outfile);
@@ -80,20 +109,52 @@ int main( int argc, char *argv[] )
 	// Fill it with a black
 	setImageCOLOR(img,0);
 
-	// Compute the Mandelbrot image
-	compute_image(img,xcenter-xscale/2,xcenter+xscale/2,ycenter-yscale/2,ycenter+yscale/2,max);
+	//Prepare image name
+	char filename[40];
 
-	// Save the image in the stated file.
-	storeJpegImageFile(img,outfile);
+	// Compute the Mandelbrot image
+	for(int i = 0; i < num_images; i++)
+	{
+		if(active_proc == forks)
+		{
+			wait(NULL); //wait for a child to be done
+			active_proc--;
+		}
+		int pid = fork();
+		if(pid == 0)
+		{
+			//Do mandelbrot
+			int xstart = x_center_space[i] - x_scale_space[i];
+			int ystart = y_center_space[i] - y_scale_space[i];
+			int xend = x_center_space[i] + x_scale_space[i];
+			int yend = y_center_space[i] + y_scale_space[i];
+			compute_image(img,xstart,xend,ystart,yend,max);
+			// Save the image in the stated file with appropriate number
+			sprintf(filename, "%s%d%s", outfile, (i+1), ".jpg");
+			printf("%s\n", filename);
+			storeJpegImageFile(img,filename);
+			//Image complete
+			exit(0);
+		} else if(pid > 0)
+		{
+			active_proc++;
+		}
+	}
+
+	while(active_proc > 0) //wait for all to finish up
+	{
+		wait(NULL);
+		active_proc--;
+	}
+	wait(NULL);
 
 	// free the mallocs
 	freeRawImage(img);
 
+	printf("Mandel complete.\n");
+
 	return 0;
 }
-
-
-
 
 /*
 Return the number of iterations at point x, y
